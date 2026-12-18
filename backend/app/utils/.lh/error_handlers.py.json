@@ -1,0 +1,18 @@
+{
+    "sourceFile": "error_handlers.py",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 0,
+            "patches": [
+                {
+                    "date": 1795096295778,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                }
+            ],
+            "date": 1795096295778,
+            "name": "Commit-0",
+            "content": "class guest():\n    def __init__(self, id: int, next: 'guest'):\n        self.id = id\n        self.next = next\n    \n    def set_attr(self, id: int):\n        self.id = id\n        if self.id > 0:\n            print(f\"Guest ID is positive: {self.id}\")\n        return self.id\n\nclass guest_list():\n    def __init__(self):\n        self.head = None\n        self.current = None\n        self.tail = None\n\n    def add_guest(self, id: int):\n        guest_instance = guest(id, None)\n        if not self.head:\n            self.head = guest_instance\n            self.current = guest_instance\n            self.tail = guest_instance\n        else:\n            self.current.next = guest_instance\n            self.current = guest_instance\n            self.tail = guest_instance\n        return guest_instance\n    \n    def append_guest(self, id: int):\n        guest_instance = guest(id, None)\n        if not self.head:\n            self.head = guest_instance\n            self.current = guest_instance\n            self.tail = guest_instance\n        else:\n            self.tail.next = guest_instance\n            self.tail = guest_instance\n        return guest_instance\n    \n    def rotate_guests(self, k: int):\n        if not self.head or not self.head.next or k <= 0:\n            return\n\n        tail = self.head\n        length = 1\n        while tail.next:\n            tail = tail.next\n            length += 1\n\n        k %= length\n        if k == 0:\n            self.tail = tail\n            return\n\n        tail.next = self.head\n        steps_to_new_tail = length - k - 1\n        new_tail = self.head\n        for _ in range(steps_to_new_tail):\n            new_tail = new_tail.next\n\n        self.head = new_tail.next\n        new_tail.next = None\n        self.tail = new_tail\n\n    def print_guests(self):\n        current = self.head\n        values = []\n        while current:\n            values.append(str(current.id))\n            current = current.next\n        print(\" -> \".join(values))\n\nif __name__ == \"__main__\":\n    guests = guest_list()\n    for i in range(5):\n        guests.append_guest(i)\n\n    print(\"Before rotate:\")\n    guests.print_guests()\n\n    guests.rotate_guests(2)\n\n    print(\"After rotate:\")\n    guests.print_guests()"
+        }
+    ]
+}

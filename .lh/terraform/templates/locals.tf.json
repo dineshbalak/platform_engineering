@@ -1,0 +1,18 @@
+{
+    "sourceFile": "terraform/templates/locals.tf",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 0,
+            "patches": [
+                {
+                    "date": 1791406437537,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                }
+            ],
+            "date": 1791406437537,
+            "name": "Commit-0",
+            "content": "# Local variables and computed values\n\nlocals {\n  project_name = var.project_name\n  environment  = var.environment\n  \n  # Common tags applied to all resources\n  common_tags = merge(\n    var.additional_tags,\n    {\n      Project       = var.project_name\n      Environment   = var.environment\n      ManagedBy     = \"Terraform\"\n      CreatedDate   = formatdate(\"YYYY-MM-DD\", timestamp())\n      DeploymentType = var.deployment_type\n    }\n  )\n  \n  # Naming conventions for resources\n  resource_prefix = \"${local.project_name}-${local.environment}\"\n  \n  # Auto-generated names for resources\n  storage_account_name = (\n    var.storage_account_name != \"\" \n    ? var.storage_account_name \n    : substr(replace(\"${local.project_name}${local.environment}sa\", \"-\", \"\"), 0, 24)\n  )\n  \n  container_registry_name = (\n    var.container_registry_name != \"\"\n    ? var.container_registry_name\n    : substr(replace(\"${local.project_name}${local.environment}acr\", \"-\", \"\"), 0, 50)\n  )\n  \n  # Environment-specific feature flags\n  enable_monitoring = var.environment != \"dev\"\n  enable_backup     = var.environment == \"prod\"\n  enable_auto_scale = var.environment != \"dev\"\n  enable_diagnostics = var.environment != \"dev\"\n}\n"
+        }
+    ]
+}

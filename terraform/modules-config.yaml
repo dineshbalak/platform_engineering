@@ -1,0 +1,72 @@
+# Terraform module configuration file
+# Specifies all external Terraform modules to fetch from GitHub or Terraform Registry
+
+modules_directory: terraform/modules
+auto_update: true
+cache_modules: true
+
+modules:
+  # Networking Module - from GitHub
+  - name: networking
+    source: github
+    repo_url: https://github.com/Azure-Terraform-Modules/terraform-azurerm-network.git
+    repo_ref: main
+    version: v1.0.0
+    enabled: true
+    variables:
+      create_vnet: true
+      create_subnets: true
+      enable_ddos_protection: false
+
+  # Identity & Access Management Module - from GitHub
+  - name: identity
+    source: github
+    repo_url: https://github.com/Azure-Terraform-Modules/terraform-azurerm-iam.git
+    repo_ref: main
+    version: v1.0.0
+    enabled: true
+    variables:
+      create_managed_identities: true
+      create_role_assignments: true
+
+  # Storage Module - from GitHub
+  - name: storage
+    source: github
+    repo_url: https://github.com/Azure-Terraform-Modules/terraform-azurerm-storage.git
+    repo_ref: main
+    version: v1.0.0
+    enabled: true
+    variables:
+      enable_encryption: true
+      enable_https_only: true
+      min_tls_version: "TLS1_2"
+
+  # Compute Module - from GitHub
+  - name: compute
+    source: github
+    repo_url: https://github.com/Azure-Terraform-Modules/terraform-azurerm-compute.git
+    repo_ref: main
+    version: v1.0.0
+    enabled: true
+    variables:
+      enable_auto_scaling: true
+
+  # Key Vault Module - from Terraform Registry
+  - name: keyvault
+    source: registry
+    version: "~> 1.0"
+    enabled: true
+    variables:
+      enable_purge_on_destroy: false
+      enable_rbac_authorization: true
+
+  # Database Module - from GitHub
+  - name: database
+    source: github
+    repo_url: https://github.com/Azure-Terraform-Modules/terraform-azurerm-database.git
+    repo_ref: main
+    version: v1.0.0
+    enabled: false
+    variables:
+      enable_encryption: true
+      enable_backup: true

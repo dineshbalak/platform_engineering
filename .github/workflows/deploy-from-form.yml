@@ -1,0 +1,475 @@
+name: Deploy Infrastructure from Form/Jira
+
+permissions:
+  id-token: write        # Required for Azure OIDC federation
+  contents: read
+  issues: write          # For Jira/GitHub issue updates
+  pull-requests: read
+
+on:
+  repository_dispatch:
+    types: [jira-deployment-request, forms-deployment-request, cli-deployment-request]
+  workflow_dispatch:
+    inputs:
+      project_name:
+        description: 'Project Name'
+        required: true
+        type: string
+      deployment_type:
+        description: 'Deployment Type'
+        required: true
+        type: choice
+        options:
+          - full-stack
+          - fastapi-backend
+          - nextjs-frontend
+          - agent-ai
+      environment:
+        description: 'Environment'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - prod
+      compute_type:
+        description: 'Compute Type'
+        required: true
+        type: choice
+        options:
+          - app-service
+          - container-apps
+          - aks
+      vnet_cidr:
+        description: 'VNet CIDR (e.g., 10.0.0.0/16)'
+        required: false
+        default: '10.0.0.0/16'
+      enable_private_endpoints:
+        description: 'Enable Private Endpoints'
+        required: false
+        type: boolean
+        default: true
+
+env:
+  TERRAFORM_VERSION: 1.6.0
+  AZURE_LOCATION: eastus
+
+jobs:
+  parse-input:
+    name: Parse and Validate Input
+    runs-on: ubuntu-latest
+    outputs:
+      project_name: ${{ steps.parse.outputs.project_name }}
+      deployment_type: ${{ steps.parse.outputs.deployment_type }}
+      environment: ${{ steps.parse.outputs.environment }}
+      compute_type: ${{ steps.parse.outputs.compute_type }}
+      vnet_cidr: ${{ steps.parse.outputs.vnet_cidr }}
+      subnet_cidr: ${{ steps.parse.outputs.subnet_cidr }}
+      enable_private_endpoints: ${{ steps.parse.outputs.enable_private_endpoints }}
+      enable_managed_identity: ${{ steps.parse.outputs.enable_managed_identity }}
+      repository_name: ${{ steps.parse.outputs.repository_name }}
+      request_id: ${{ steps.parse.outputs.request_id }}
+      valid: ${{ steps.validate.outputs.valid }}
+    
+    steps:
+      - name: Parse Input Payload
+        id: parse
+        run: |
+          # Get input from different sources
+          if [ "${{ github.event_name }}" = "repository_dispatch" ]; then
+            echo "Processing from ${{ github.event.action }}"
+            PAYLOAD='${{ toJson(github.event.client_payload) }}'
+          else
+            # From workflow_dispatch
+            PAYLOAD=$(cat <<EOF
+          {
+            "project_name": "${{ github.event.inputs.project_name }}",
+            "deployment_type": "${{ github.event.inputs.deployment_type }}",
+            "environment": "${{ github.event.inputs.environment }}",
+            "compute_type": "${{ github.event.inputs.compute_type }}",
+            "vnet_cidr": "${{ github.event.inputs.vnet_cidr }}",
+            "enable_private_endpoints": ${{ github.event.inputs.enable_private_endpoints }}
+          }
+          EOF
+            )
+          fi
+          
+          echo "$PAYLOAD" | jq '.'
+          
+          # Extract values
+          PROJECT_NAME=$(echo "$PAYLOAD" | jq -r '.project_name')
+          DEPLOYMENT_TYPE=$(echo "$PAYLOAD" | jq -r '.deployment_type')
+          ENVIRONMENT=$(echo "$PAYLOAD" | jq -r '.environment')
+          COMPUTE_TYPE=$(echo "$PAYLOAD" | jq -r '.compute_type')
+          VNET_CIDR=$(echo "$PAYLOAD" | jq -r '.vnet_cidr // "10.0.0.0/16"')
+          SUBNET_CIDR=$(echo "$PAYLOAD" | jq -r '.subnet_cidr // "10.0.1.0/24"')
+          ENABLE_PE=$(echo "$PAYLOAD" | jq -r '.enable_private_endpoints // "true"')
+          ENABLE_MI=$(echo "$PAYLOAD" | jq -r '.enable_managed_identity // "true"')
+          REPO_NAME=$(echo "$PAYLOAD" | jq -r '.repository_name // .project_name')
+          JIRA_KEY=$(echo "$PAYLOAD" | jq -r '.jira_key // "N/A"')
+          REQUEST_ID="${JIRA_KEY}-${GITHUB_RUN_ID}"
+          
+          # Output parsed values
+          echo "project_name=$PROJECT_NAME" >> $GITHUB_OUTPUT
+          echo "deployment_type=$DEPLOYMENT_TYPE" >> $GITHUB_OUTPUT
+          echo "environment=$ENVIRONMENT" >> $GITHUB_OUTPUT
+          echo "compute_type=$COMPUTE_TYPE" >> $GITHUB_OUTPUT
+          echo "vnet_cidr=$VNET_CIDR" >> $GITHUB_OUTPUT
+          echo "subnet_cidr=$SUBNET_CIDR" >> $GITHUB_OUTPUT
+          echo "enable_private_endpoints=$ENABLE_PE" >> $GITHUB_OUTPUT
+          echo "enable_managed_identity=$ENABLE_MI" >> $GITHUB_OUTPUT
+          echo "repository_name=$REPO_NAME" >> $GITHUB_OUTPUT
+          echo "request_id=$REQUEST_ID" >> $GITHUB_OUTPUT
+          
+          echo "✓ Input parsed successfully"
+
+      - name: Validate Configuration
+        id: validate
+        run: |
+          PROJECT_NAME="${{ steps.parse.outputs.project_name }}"
+          DEPLOYMENT_TYPE="${{ steps.parse.outputs.deployment_type }}"
+          ENVIRONMENT="${{ steps.parse.outputs.environment }}"
+          COMPUTE_TYPE="${{ steps.parse.outputs.compute_type }}"
+          
+          # Validate project name
+          if ! [[ "$PROJECT_NAME" =~ ^[a-z0-9-]{3,50}$ ]]; then
+            echo "❌ Invalid project name: $PROJECT_NAME"
+            echo "valid=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+          
+          # Validate deployment type
+          if ! [[ "full-stack fastapi-backend nextjs-frontend agent-ai" =~ $DEPLOYMENT_TYPE ]]; then
+            echo "❌ Invalid deployment type: $DEPLOYMENT_TYPE"
+            echo "valid=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+          
+          # Validate environment
+          if ! [[ "dev staging prod" =~ $ENVIRONMENT ]]; then
+            echo "❌ Invalid environment: $ENVIRONMENT"
+            echo "valid=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+          
+          # Validate compute type
+          if ! [[ "app-service container-apps aks" =~ $COMPUTE_TYPE ]]; then
+            echo "❌ Invalid compute type: $COMPUTE_TYPE"
+            echo "valid=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+          
+          echo "✓ All validations passed"
+          echo "valid=true" >> $GITHUB_OUTPUT
+
+  generate-terraform:
+    name: Generate Terraform Configuration
+    runs-on: ubuntu-latest
+    needs: parse-input
+    if: needs.parse-input.outputs.valid == 'true'
+    
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: Generate Terraform Files
+        run: |
+          PROJECT_NAME="${{ needs.parse-input.outputs.project_name }}"
+          ENVIRONMENT="${{ needs.parse-input.outputs.environment }}"
+          DEPLOYMENT_TYPE="${{ needs.parse-input.outputs.deployment_type }}"
+          
+          # Create project directory
+          mkdir -p "deployments/$PROJECT_NAME-$ENVIRONMENT"
+          cd "deployments/$PROJECT_NAME-$ENVIRONMENT"
+          
+          # Generate terraform configuration from templates
+          cat > terraform.tfvars <<EOF
+          project_name = "$PROJECT_NAME"
+          environment = "$ENVIRONMENT"
+          location = "${{ env.AZURE_LOCATION }}"
+          
+          vnet_cidr = "${{ needs.parse-input.outputs.vnet_cidr }}"
+          subnet_cidr = "${{ needs.parse-input.outputs.subnet_cidr }}"
+          
+          enable_private_endpoints = ${{ needs.parse-input.outputs.enable_private_endpoints }}
+          enable_managed_identity = ${{ needs.parse-input.outputs.enable_managed_identity }}
+          
+          deployment_type = "$DEPLOYMENT_TYPE"
+          compute_type = "${{ needs.parse-input.outputs.compute_type }}"
+          
+          additional_tags = {
+            Deployment  = "${{ needs.parse-input.outputs.request_id }}"
+            Environment = "$ENVIRONMENT"
+            ManagedBy   = "GitHub-Actions"
+            CreatedDate = timestamp()
+          }
+          EOF
+          
+          echo "✓ terraform.tfvars generated"
+          
+          # Link or copy terraform module files from templates
+          # This assumes you have template files in terraform/templates/
+          if [ -d "../../terraform/templates" ]; then
+            cp -r ../../terraform/templates/* .
+            echo "✓ Terraform modules linked"
+          fi
+      
+      - name: Upload Generated Files
+        uses: actions/upload-artifact@v3
+        with:
+          name: terraform-config-${{ needs.parse-input.outputs.request_id }}
+          path: deployments/
+
+  validate-terraform:
+    name: Validate Terraform
+    runs-on: ubuntu-latest
+    needs: [parse-input, generate-terraform]
+    
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      
+      - name: Download Generated Config
+        uses: actions/download-artifact@v3
+        with:
+          name: terraform-config-${{ needs.parse-input.outputs.request_id }}
+          path: deployments/
+      
+      - name: Terraform Init
+        run: |
+          cd "deployments/${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}"
+          terraform init -backend=false
+      
+      - name: Terraform Validate
+        run: |
+          cd "deployments/${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}"
+          terraform validate
+      
+      - name: Terraform Format Check
+        run: |
+          cd "deployments/${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}"
+          terraform fmt -check -recursive || true
+
+  plan:
+    name: Terraform Plan
+    runs-on: ubuntu-latest
+    needs: [parse-input, validate-terraform]
+    
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      
+      - name: Download Generated Config
+        uses: actions/download-artifact@v3
+        with:
+          name: terraform-config-${{ needs.parse-input.outputs.request_id }}
+          path: deployments/
+      
+      - name: Terraform Init
+        run: |
+          cd "deployments/${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}"
+          terraform init \
+            -backend-config="resource_group_name=${{ secrets.AZURE_RESOURCE_GROUP }}" \
+            -backend-config="storage_account_name=${{ secrets.TERRAFORM_BACKEND_SA }}" \
+            -backend-config="container_name=${{ secrets.TERRAFORM_BACKEND_CONTAINER }}" \
+            -backend-config="key=${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}.tfstate"
+        env:
+          ARM_USE_OIDC: true
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      
+      - name: Terraform Plan
+        id: plan
+        run: |
+          cd "deployments/${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}"
+          terraform plan -out=tfplan -json > plan.json
+          
+          # Extract key information
+          RESOURCE_COUNT=$(jq '[.resource_changes[]? | select(.change.actions[]? == "create") ] | length' plan.json)
+          echo "resource_count=$RESOURCE_COUNT" >> $GITHUB_OUTPUT
+        env:
+          ARM_USE_OIDC: true
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      
+      - name: Upload Plan
+        uses: actions/upload-artifact@v3
+        with:
+          name: tfplan-${{ needs.parse-input.outputs.request_id }}
+          path: deployments/
+
+  apply:
+    name: Terraform Apply
+    runs-on: ubuntu-latest
+    needs: [parse-input, plan]
+    if: github.event_name == 'repository_dispatch' || github.event_name == 'workflow_dispatch'
+    environment:
+      name: ${{ needs.parse-input.outputs.environment }}
+    
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      
+      - name: Download Plan
+        uses: actions/download-artifact@v3
+        with:
+          name: tfplan-${{ needs.parse-input.outputs.request_id }}
+          path: deployments/
+      
+      - name: Terraform Init
+        run: |
+          cd "deployments/${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}"
+          terraform init \
+            -backend-config="resource_group_name=${{ secrets.AZURE_RESOURCE_GROUP }}" \
+            -backend-config="storage_account_name=${{ secrets.TERRAFORM_BACKEND_SA }}" \
+            -backend-config="container_name=${{ secrets.TERRAFORM_BACKEND_CONTAINER }}" \
+            -backend-config="key=${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}.tfstate"
+        env:
+          ARM_USE_OIDC: true
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      
+      - name: Terraform Apply
+        id: apply
+        run: |
+          cd "deployments/${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}"
+          terraform apply -auto-approve tfplan
+          
+          # Get outputs
+          terraform output -json > outputs.json
+          cat outputs.json
+        env:
+          ARM_USE_OIDC: true
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      
+      - name: Get Deployment Outputs
+        id: outputs
+        run: |
+          cd "deployments/${{ needs.parse-input.outputs.project_name }}-${{ needs.parse-input.outputs.environment }}"
+          
+          RESOURCE_GROUP=$(terraform output -raw resource_group_name 2>/dev/null || echo "N/A")
+          VNET_ID=$(terraform output -raw vnet_id 2>/dev/null || echo "N/A")
+          DASHBOARD_URL=$(terraform output -raw dashboard_url 2>/dev/null || echo "N/A")
+          
+          echo "resource_group=$RESOURCE_GROUP" >> $GITHUB_OUTPUT
+          echo "vnet_id=$VNET_ID" >> $GITHUB_OUTPUT
+          echo "dashboard_url=$DASHBOARD_URL" >> $GITHUB_OUTPUT
+      
+      - name: Upload Outputs
+        uses: actions/upload-artifact@v3
+        with:
+          name: deployment-outputs-${{ needs.parse-input.outputs.request_id }}
+          path: deployments/
+
+  update-jira:
+    name: Update Jira Issue
+    runs-on: ubuntu-latest
+    needs: [parse-input, apply]
+    if: github.event.action == 'jira-deployment-request' && always()
+    
+    steps:
+      - name: Update Jira Issue
+        run: |
+          JIRA_KEY="${{ needs.parse-input.outputs.request_id }}"
+          STATUS="${{ job.status }}"
+          
+          if [ "$STATUS" = "success" ]; then
+            COMMENT="✅ Deployment completed successfully!
+          
+          Project: ${{ needs.parse-input.outputs.project_name }}
+          Environment: ${{ needs.parse-input.outputs.environment }}
+          Compute Type: ${{ needs.parse-input.outputs.compute_type }}
+          
+          Dashboard: ${{ needs.apply.outputs.dashboard_url }}
+          
+          Workflow: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          else
+            COMMENT="❌ Deployment failed. Please check the workflow logs: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          fi
+          
+          # Update Jira (requires JIRA_USERNAME, JIRA_API_TOKEN, JIRA_HOST)
+          curl -X POST \
+            -H "Authorization: Basic $(echo -n '${{ secrets.JIRA_USERNAME }}:${{ secrets.JIRA_API_TOKEN }}' | base64)" \
+            -H "Content-Type: application/json" \
+            -d "{\"body\": \"$COMMENT\"}" \
+            "${{ secrets.JIRA_HOST }}/rest/api/3/issue/$JIRA_KEY/comment" || true
+        env:
+          JIRA_USERNAME: ${{ secrets.JIRA_USERNAME }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+
+  notify:
+    name: Send Notifications
+    runs-on: ubuntu-latest
+    needs: [parse-input, apply]
+    if: always()
+    
+    steps:
+      - name: Determine Status
+        id: status
+        run: |
+          if [ "${{ needs.apply.result }}" = "success" ]; then
+            echo "emoji=✅" >> $GITHUB_OUTPUT
+            echo "status=SUCCESS" >> $GITHUB_OUTPUT
+          else
+            echo "emoji=❌" >> $GITHUB_OUTPUT
+            echo "status=FAILED" >> $GITHUB_OUTPUT
+          fi
+      
+      - name: Send Slack Notification
+        if: ${{ secrets.SLACK_WEBHOOK_URL }}
+        run: |
+          curl -X POST ${{ secrets.SLACK_WEBHOOK_URL }} \
+            -H 'Content-Type: application/json' \
+            -d "{
+              \"text\": \"${{ steps.status.outputs.emoji }} Deployment ${{ steps.status.outputs.status }}\",
+              \"blocks\": [
+                {
+                  \"type\": \"section\",
+                  \"text\": {
+                    \"type\": \"mrkdwn\",
+                    \"text\": \"*Deployment ${{ steps.status.outputs.status }}*\n\n*Project:* ${{ needs.parse-input.outputs.project_name }}\n*Environment:* ${{ needs.parse-input.outputs.environment }}\n*Run:* <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Details>\"
+                  }
+                }
+              ]
+            }" || true
+      
+      - name: Send Email Notification
+        if: ${{ secrets.NOTIFICATION_EMAIL }}
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: ${{ secrets.SMTP_SERVER }}
+          server_port: ${{ secrets.SMTP_PORT }}
+          username: ${{ secrets.SMTP_USERNAME }}
+          password: ${{ secrets.SMTP_PASSWORD }}
+          subject: "Deployment ${{ steps.status.outputs.status }}: ${{ needs.parse-input.outputs.project_name }}"
+          to: ${{ secrets.NOTIFICATION_EMAIL }}
+          body: |
+            Deployment Status: ${{ steps.status.outputs.status }}
+            
+            Project: ${{ needs.parse-input.outputs.project_name }}
+            Environment: ${{ needs.parse-input.outputs.environment }}
+            Compute Type: ${{ needs.parse-input.outputs.compute_type }}
+            Request ID: ${{ needs.parse-input.outputs.request_id }}
+            
+            View Details: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

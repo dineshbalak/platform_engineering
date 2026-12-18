@@ -1,0 +1,180 @@
+name: Fetch Terraform Modules
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Fetch modules weekly on Monday at 00:00 UTC
+    - cron: '0 0 * * 1'
+  pull_request:
+    paths:
+      - 'terraform/modules-config.yaml'
+      - '.github/workflows/fetch-modules.yml'
+
+jobs:
+  fetch-modules:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: Cache modules
+        uses: actions/cache@v3
+        with:
+          path: terraform/modules
+          key: tf-modules-${{ hashFiles('terraform/modules-config.yaml') }}
+          restore-keys: |
+            tf-modules-
+      
+      - name: Install dependencies
+        run: |
+          pip install PyYAML pyyaml
+          git config --global user.email "github-actions[bot]@github.com"
+          git config --global user.name "GitHub Actions"
+      
+      - name: Fetch modules
+        run: |
+          python3 << 'EOF'
+          import yaml
+          import subprocess
+          import os
+          from pathlib import Path
+          
+          config_file = 'terraform/modules-config.yaml'
+          with open(config_file, 'r') as f:
+              config = yaml.safe_load(f)
+          
+          modules_dir = Path(config['modules_directory'])
+          modules_dir.mkdir(parents=True, exist_ok=True)
+          
+          print("Fetching Terraform modules...")
+          
+          for module in config['modules']:
+              if not module.get('enabled', True):
+                  print(f"⊘ Skipping disabled module: {module['name']}")
+                  continue
+              
+              module_name = module['name']
+              module_path = modules_dir / module_name
+              
+              if module['source'] == 'github':
+                  repo_url = module['repo_url']
+                  repo_ref = module.get('repo_ref', 'main')
+                  
+                  try:
+                      if module_path.exists():
+                          print(f"⇄ Updating module: {module_name} from {repo_url}")
+                          subprocess.run(
+                              ['git', '-C', str(module_path), 'fetch', 'origin', repo_ref],
+                              capture_output=True,
+                              check=True,
+                              timeout=60
+                          )
+                          subprocess.run(
+                              ['git', '-C', str(module_path), 'checkout', repo_ref],
+                              capture_output=True,
+                              check=True,
+                              timeout=60
+                          )
+                      else:
+                          print(f"↓ Cloning module: {module_name} from {repo_url}")
+                          subprocess.run(
+                              ['git', 'clone', '--depth', '1', '--branch', repo_ref, 
+                               repo_url, str(module_path)],
+                              capture_output=True,
+                              check=True,
+                              timeout=120
+                          )
+                      print(f"✓ Successfully fetched {module_name}")
+                  except subprocess.CalledProcessError as e:
+                      print(f"✗ Failed to fetch module {module_name}: {e.stderr.decode()}")
+                  except Exception as e:
+                      print(f"✗ Error fetching module {module_name}: {str(e)}")
+              
+              elif module['source'] == 'registry':
+                  print(f"☑ Terraform Registry module: {module_name}")
+              
+              elif module['source'] == 'local':
+                  print(f"⊡ Local module: {module_name}")
+          
+          print("\nModule fetch complete!")
+          EOF
+      
+      - name: Validate modules
+        run: |
+          echo "Validating module structure..."
+          for module_dir in terraform/modules/*/; do
+              module_name=$(basename "$module_dir")
+              if [ -f "$module_dir/main.tf" ]; then
+                  echo "✓ $module_name has main.tf"
+              else
+                  echo "✗ $module_name missing main.tf"
+              fi
+          done
+      
+      - name: Run Terraform validation
+        working-directory: terraform
+        run: |
+          terraform init -backend=false
+          terraform validate
+      
+      - name: Commit module updates
+        if: github.event_name != 'pull_request'
+        run: |
+          git add terraform/modules
+          git commit -m "chore: update terraform modules" || echo "No module updates"
+          git push
+
+  test-module-fetch:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v3
+      
+      - name: Validate modules-config.yaml
+        run: |
+          python3 << 'EOF'
+          import yaml
+          
+          try:
+              with open('terraform/modules-config.yaml', 'r') as f:
+                  config = yaml.safe_load(f)
+              
+              print("✓ modules-config.yaml is valid YAML")
+              
+              if 'modules' in config:
+                  print(f"✓ Found {len(config['modules'])} modules configured")
+                  for module in config['modules']:
+                      print(f"  - {module['name']} ({module['source']})")
+          except yaml.YAMLError as e:
+              print(f"✗ Invalid YAML: {e}")
+              exit(1)
+          EOF
+      
+      - name: Check module URLs
+        run: |
+          python3 << 'EOF'
+          import yaml
+          import subprocess
+          
+          with open('terraform/modules-config.yaml', 'r') as f:
+              config = yaml.safe_load(f)
+          
+          for module in config['modules']:
+              if module['source'] == 'github':
+                  repo_url = module['repo_url']
+                  print(f"Checking GitHub module: {module['name']}")
+                  result = subprocess.run(
+                      ['git', 'ls-remote', '--heads', repo_url, 
+                       module.get('repo_ref', 'main')],
+                      capture_output=True,
+                      text=True
+                  )
+                  if result.returncode == 0:
+                      print(f"  ✓ Repository accessible")
+                  else:
+                      print(f"  ✗ Repository not accessible")
+          EOF

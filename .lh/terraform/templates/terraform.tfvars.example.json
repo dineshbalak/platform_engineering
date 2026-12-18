@@ -1,0 +1,18 @@
+{
+    "sourceFile": "terraform/templates/terraform.tfvars.example",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 0,
+            "patches": [
+                {
+                    "date": 1791406437529,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                }
+            ],
+            "date": 1791406437529,
+            "name": "Commit-0",
+            "content": "# Terraform variables example file\n# Copy this to terraform.tfvars and fill in with actual values\n\n# Azure Configuration\nazure_subscription_id = \"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx\"\nazure_tenant_id       = \"xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx\"\n\n# Project Configuration\nproject_name = \"myapp\"\nenvironment  = \"dev\"\nlocation     = \"eastus\"\n\n# Deployment Configuration\ndeployment_type = \"full-stack\"\ncompute_type    = \"app-service\"\n\n# Network Configuration\nvnet_cidr    = \"10.0.0.0/16\"\nsubnet_cidr  = \"10.0.1.0/24\"\n\n# Feature Toggles\nenable_nat_gateway           = false\nenable_private_endpoints     = false\nenable_managed_identity      = true\nenable_user_assigned_identity = false\n\n# Storage Configuration\nstorage_account_name = \"\"  # Auto-generated if empty\nstorage_tier         = \"Standard\"\nenable_encryption    = true\nenable_https_only    = true\n\n# Container Configuration (if using container deployment)\ncontainer_registry_name = \"\"  # Auto-generated if empty\ncontainer_image_url     = \"\"  # Example: \"myregistry.azurecr.io/myapp:latest\"\n\n# Additional Tags\nadditional_tags = {\n  Owner       = \"platform-engineering\"\n  CostCenter  = \"engineering\"\n  Department  = \"devops\"\n}\n"
+        }
+    ]
+}

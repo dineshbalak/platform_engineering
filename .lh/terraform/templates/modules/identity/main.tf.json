@@ -1,0 +1,18 @@
+{
+    "sourceFile": "terraform/templates/modules/identity/main.tf",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 0,
+            "patches": [
+                {
+                    "date": 1791406460571,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                }
+            ],
+            "date": 1791406460571,
+            "name": "Commit-0",
+            "content": "# Identity Module - Managed Identity and RBAC\n\nvariable \"resource_group_name\" {\n  type = string\n}\n\nvariable \"location\" {\n  type = string\n}\n\nvariable \"project_name\" {\n  type = string\n}\n\nvariable \"environment\" {\n  type = string\n}\n\nvariable \"enable_managed_identity\" {\n  type    = bool\n  default = true\n}\n\nvariable \"enable_user_assigned_identity\" {\n  type    = bool\n  default = false\n}\n\nvariable \"tags\" {\n  type    = map(string)\n  default = {}\n}\n\nlocals {\n  resource_prefix = \"${var.project_name}-${var.environment}\"\n}\n\n# System-assigned Managed Identity (created at compute resource level)\n# This output placeholder allows other modules to reference it\noutput \"managed_identity_id\" {\n  value       = \"\"\n  description = \"Managed Identity ID (provided by compute module)\"\n}\n\noutput \"managed_identity_principal_id\" {\n  value       = \"\"\n  description = \"Managed Identity Principal ID (provided by compute module)\"\n}\n\noutput \"managed_identity_name\" {\n  value       = \"\"\n  description = \"Managed Identity name (provided by compute module)\"\n}\n\n# User-assigned Managed Identity (if enabled)\nresource \"azurerm_user_assigned_identity\" \"main\" {\n  count               = var.enable_user_assigned_identity ? 1 : 0\n  name                = \"${local.resource_prefix}-identity\"\n  location            = var.location\n  resource_group_name = var.resource_group_name\n  \n  tags = var.tags\n}\n\n# Output user-assigned identity if created\noutput \"user_assigned_identity_id\" {\n  value = try(azurerm_user_assigned_identity.main[0].id, \"\")\n}\n\noutput \"user_assigned_identity_principal_id\" {\n  value = try(azurerm_user_assigned_identity.main[0].principal_id, \"\")\n}\n"
+        }
+    ]
+}

@@ -1,0 +1,78 @@
+<policies>
+    <inbound>
+        <base />
+        <validate-azure-ad-token tenant-id="22879793-309d-4c90-91a1-25fc55b33bbf" header-name="Authorization" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized. A valid Entra token is required.">
+            <audiences>
+                <audience>api://37f64872-45d0-401e-b0b4-25b929d23fc7</audience>
+                <audience>37f64872-45d0-401e-b0b4-25b929d23fc7</audience>
+            </audiences>
+            <required-claims>
+                <claim name="scp" match="any">
+                    <value>access_as_user</value>
+                </claim>
+                <claim name="groups" match="any">
+                    <value>9a2852a6-5786-45d3-a72d-07b0766df174</value>
+                </claim>
+            </required-claims>
+        </validate-azure-ad-token>
+        <!-- Extract Entra Object ID from JWT -->
+        <set-variable name="userId" value="@{
+            var jwt = context.Request.Headers
+                .GetValueOrDefault(&quot;Authorization&quot;, &quot;&quot;)
+                .AsJwt();
+
+            return jwt == null
+                ? &quot;unknown&quot;
+                : jwt.Claims.GetValueOrDefault(
+                    &quot;oid&quot;,
+                    &quot;unknown&quot;
+                );
+        }" />
+        <set-variable name="userEmail" value="@{
+            var jwt = context.Request.Headers
+                .GetValueOrDefault(&quot;Authorization&quot;, &quot;&quot;)
+                .AsJwt();
+
+            if (jwt == null)
+            {
+                return &quot;unknown&quot;;
+            }
+
+            var username = jwt.Claims.GetValueOrDefault(
+                &quot;preferred_username&quot;,
+                &quot;&quot;
+            );
+
+            if (String.IsNullOrEmpty(username))
+            {
+                username = jwt.Claims.GetValueOrDefault(
+                    &quot;upn&quot;,
+                    &quot;unknown&quot;
+                );
+            }
+
+            return username;
+        }" />
+        <!-- Write Entra user ID and email into APIM Gateway Logs -->
+        <trace source="KIP-AI-User" severity="information">
+            <message>@((string)context.Variables["userId"])</message>
+            <metadata name="EntraUserId" value="@((string)context.Variables["userId"])" />
+            <metadata name="EntraUserEmail" value="@((string)context.Variables["userEmail"])" />
+        </trace>
+        <set-header name="anthropic-version" exists-action="override">
+            <value>2023-06-01</value>
+        </set-header>
+        <set-backend-service backend-id="kip-foundry-uat-foundry-claude-training-cert-ai-endpoint" />
+        <!-- 50K tokens/minute per authenticated Entra user -->
+        <llm-token-limit counter-key="@((string)context.Variables[&quot;userId&quot;])" tokens-per-minute="50000" estimate-prompt-tokens="false" remaining-tokens-header-name="x-ratelimit-remaining-tokens" tokens-consumed-header-name="x-tokens-consumed" />
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

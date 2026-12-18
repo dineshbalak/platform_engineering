@@ -1,0 +1,18 @@
+{
+    "sourceFile": "terraform/templates/modules/container-registry/main.tf",
+    "activeCommit": 0,
+    "commits": [
+        {
+            "activePatchIndex": 0,
+            "patches": [
+                {
+                    "date": 1791406526456,
+                    "content": "Index: \n===================================================================\n--- \n+++ \n"
+                }
+            ],
+            "date": 1791406526456,
+            "name": "Commit-0",
+            "content": "# Container Registry Module - Azure Container Registry\n\nvariable \"resource_group_name\" {\n  type = string\n}\n\nvariable \"location\" {\n  type = string\n}\n\nvariable \"project_name\" {\n  type = string\n}\n\nvariable \"environment\" {\n  type = string\n}\n\nvariable \"container_registry_name\" {\n  type = string\n}\n\nvariable \"enable_private_endpoint\" {\n  type    = bool\n  default = false\n}\n\nvariable \"private_endpoint_subnet_id\" {\n  type    = string\n  default = \"\"\n}\n\nvariable \"tags\" {\n  type    = map(string)\n  default = {}\n}\n\nlocals {\n  resource_prefix = \"${var.project_name}-${var.environment}\"\n}\n\n# Container Registry\nresource \"azurerm_container_registry\" \"main\" {\n  name                = var.container_registry_name\n  resource_group_name = var.resource_group_name\n  location            = var.location\n  \n  sku           = var.environment == \"prod\" ? \"Premium\" : \"Standard\"\n  admin_enabled = true\n  \n  tags = var.tags\n}\n\n# Private Endpoint for Container Registry (if enabled)\nresource \"azurerm_private_endpoint\" \"acr\" {\n  count               = var.enable_private_endpoint && var.private_endpoint_subnet_id != \"\" ? 1 : 0\n  name                = \"${local.resource_prefix}-acr-pe\"\n  location            = var.location\n  resource_group_name = var.resource_group_name\n  subnet_id           = var.private_endpoint_subnet_id\n  \n  private_service_connection {\n    name                           = \"${local.resource_prefix}-acr-psc\"\n    private_connection_resource_id = azurerm_container_registry.main.id\n    subresource_names              = [\"registry\"]\n    is_manual_connection           = false\n  }\n  \n  tags = var.tags\n}\n\n# Outputs\noutput \"container_registry_id\" {\n  value = azurerm_container_registry.main.id\n}\n\noutput \"container_registry_name\" {\n  value = azurerm_container_registry.main.name\n}\n\noutput \"login_server\" {\n  value = azurerm_container_registry.main.login_server\n}\n\noutput \"admin_username\" {\n  value     = azurerm_container_registry.main.admin_username\n  sensitive = true\n}\n\noutput \"admin_password\" {\n  value     = azurerm_container_registry.main.admin_password\n  sensitive = true\n}\n"
+        }
+    ]
+}

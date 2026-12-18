@@ -1,0 +1,42 @@
+# Terraform variables example file
+# Copy this to terraform.tfvars and fill in with actual values
+
+# Azure Configuration
+azure_subscription_id = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+azure_tenant_id       = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+
+# Project Configuration
+project_name = "myapp"
+environment  = "dev"
+location     = "eastus"
+
+# Deployment Configuration
+deployment_type = "full-stack"
+compute_type    = "app-service"
+
+# Network Configuration
+vnet_cidr    = "10.0.0.0/16"
+subnet_cidr  = "10.0.1.0/24"
+
+# Feature Toggles
+enable_nat_gateway           = false
+enable_private_endpoints     = false
+enable_managed_identity      = true
+enable_user_assigned_identity = false
+
+# Storage Configuration
+storage_account_name = ""  # Auto-generated if empty
+storage_tier         = "Standard"
+enable_encryption    = true
+enable_https_only    = true
+
+# Container Configuration (if using container deployment)
+container_registry_name = ""  # Auto-generated if empty
+container_image_url     = ""  # Example: "myregistry.azurecr.io/myapp:latest"
+
+# Additional Tags
+additional_tags = {
+  Owner       = "platform-engineering"
+  CostCenter  = "engineering"
+  Department  = "devops"
+}
